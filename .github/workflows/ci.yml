@@ -64,3 +64,10 @@ jobs:
           for i in $(seq 1 20); do curl -fs localhost:8000/readyz && break; sleep 1; done
           curl -fs -H "Authorization: Bearer $MATCHER_TOKEN" localhost:8000/v1/version
           docker logs matcher-smoke
+
+  # The ruleset requires a check named `image`: the Docker image must build (matcher ADR 0001).
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t jobradar-matcher:ci .
