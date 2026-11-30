@@ -37,3 +37,4 @@
 - Locations: Thailand, South Korea, Taiwan, Hong Kong; "Southeast Asia", "Asia", "Asia-Pacific" as regions
 - CI workflow disabled until the coding phases are done; checks run locally
 - ADR 0004 (model versions in MLflow) accepted
+- Apache-2.0 license: LICENSE file, linked from the README
