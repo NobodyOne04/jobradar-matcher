@@ -14,7 +14,7 @@ from pydantic import BaseModel
 
 from matcher.embed import Embedder
 from matcher.extract import Extraction, extract, match_skills
-from matcher.extract.eligibility import CEFR_ORDER, LANGUAGES
+from matcher.extract.eligibility import CEFR_ORDER, LANGUAGES, jurisdictions
 from matcher.schemas import Job, Preferences, Profile
 from matcher.score import geo
 from matcher.score.config import ScoringConfig
@@ -317,9 +317,40 @@ def _reach(
     return _Dim(0.0, [f"limited to {_names(allowed)}"]), False
 
 
+def _stated_requirements(ex: Extraction, prefs: Preferences) -> _Dim | None:
+    """ADR 0008: citizenship or an active clearance always fails (a visa gives neither); the
+    right to work in a country fails only if you need a visa, work from none of its countries
+    today and the posting offers no sponsorship; any other stated requirement is unknown."""
+    if not ex.work_authorization:
+        return None
+    for req in ex.work_authorization:
+        if req.kind != "authorization":
+            what = (
+                "an active security clearance"
+                if req.kind == "clearance"
+                else (f"{_names(frozenset(req.countries))} citizenship")
+            )
+            return _Dim(0.0, [f"requires {what}: '{_cut(req.evidence)}'"])
+    needs = prefs.relocation is not None and prefs.relocation.needs_visa_sponsorship is True
+    offered = ex.sponsorship_offered
+    yours = _covers(prefs.locations) | {  # "U.S." reads the same in profile and posting
+        c for loc in prefs.locations for g in (jurisdictions(loc) or []) for c in g
+    }
+    for req in ex.work_authorization:
+        if needs and not offered and not yours & frozenset(req.countries):
+            where = _names(frozenset(req.countries))
+            return _Dim(0.0, [f"requires the right to work in {where}: '{_cut(req.evidence)}'"])
+    req = ex.work_authorization[0]
+    return _Dim(None, [f"right to work in {_names(frozenset(req.countries))} required"])
+
+
 def _work_authorization(reach: _Dim, by_move: bool, ex: Extraction, prefs: Preferences) -> _Dim:
     """A move needs the right to work there: a posting that rules out sponsorship fails if you
-    need it. No move, nothing to authorize; unknown reach or silence stays unknown."""
+    need it. No move, nothing to authorize; unknown reach or silence stays unknown. A stated
+    citizenship, clearance or country requirement applies to remote jobs too (ADR 0008)."""
+    stated = _stated_requirements(ex, prefs)
+    if stated is not None:
+        return stated
     if reach.score is None:
         return _Dim(None, ["no known location to compare"])
     if not by_move:
