@@ -34,7 +34,8 @@ docker build -t jobradar-matcher:vX.Y.Z .
 - `src/matcher/extract/`: deterministic extraction (skills with required/preferred from
   sections, years, title level, salary text, regions, UTC offsets, unrecognized terms); `eligibility.py`:
   required languages (CEFR, per clause; "or" lists are a choice), the posting's language
-  (stopwords), visa sponsorship / right-to-work statements (ADR 0006)
+  (stopwords), visa sponsorship / right-to-work statements (ADR 0006), country, citizenship
+  and clearance requirements (ADR 0008: per sentence; hedges, questions, EEO text never count)
 - `src/matcher/schemas/`: `Profile` (schema v1 or v2, mirrors jobradar
   `docs/api/profile.schema.json` and `profile.schema.v2.json`; a v1 profile may not carry v2
   fields) and `Job` (the backend's normalized job), both strict
@@ -55,7 +56,7 @@ docker build -t jobradar-matcher:vX.Y.Z .
   bearer token like /v1): requests by route template and code, match duration by model version
 - `src/matcher/api/app.py`: also `POST /v1/match` (names its model version; bad jobs are
   item-level errors) and `GET /v1/models`
-- `tests/fixtures/`: recorded real postings, and the fictional example profile
+- `tests/fixtures/`: recorded real postings (`work_auth/<job id>.json` for ADR 0008), and the fictional example profile
 - `openapi.yaml`: the contract, generated and committed; the backend pins a copy per tag
 - `tests/`: pytest, through `create_app` and `TestClient`
 

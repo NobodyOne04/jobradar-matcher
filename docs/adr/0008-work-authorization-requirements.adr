@@ -1,0 +1,130 @@
+# 0008. Work authorization: country, citizenship and clearance requirements, remote jobs included
+
+- Status: Accepted
+- Date: 2026-12-15
+- Amends: [0006](0006-eligibility-languages-relocation.adr) (the `work_authorization` gate)
+
+The matcher reads which country a posting requires the right to work in, and whether it
+requires citizenship or an active security clearance, and applies that to remote jobs too.
+Today a remote job reachable without a move passes `work_authorization` whatever its text
+says. A rough text search found such a requirement in 32 of the top 200 strong/good matches
+on 2026-12-15 (an estimate: it also caught some equal-opportunity boilerplate).
+
+## Technical details
+
+**Problem.**
+- `score/__init__.py` `_work_authorization` returns "no move needed" (1.0) whenever
+  `_reach` says the job is reachable without a move, so the sponsorship statement is never
+  looked at. Two paths reach that:
+  - location fields "Remote / Worldwide": open to your `remote_regions` (worldwide);
+  - plain "Remote" whose text names a country, not a region ("authorized to work in the
+    United States"): `extract/__init__.py` collects regions only, so `allowed` stays empty
+    and the job is "remote, no region restriction". (The same sentence naming "the EU"
+    already fails: the region is extracted.)
+- `extract/eligibility.py` `_SPONSOR_RULED_OUT` catches "must be authorized to work" but
+  not the country; nothing catches "U.S. citizenship is required", "U.S. citizens only",
+  "active TS/SCI clearance".
+
+**Extraction** (deterministic, per clause, like the language rules of 0006): a new
+`work_authorization` list on the extraction, empty when the posting says nothing:
+```
+WorkAuthRequirement { kind: "authorization" | "citizenship" | "clearance",
+                      countries: [ISO codes, sorted], evidence: str }
+```
+- `authorization`: "(must | you'll need to) be (legally) authorized / eligible / entitled to
+  work in X", "must have (the) right to work in X", "work authorization in X (is) required".
+  Not "by the start date" or "before you start" (those can be obtained with help), and not
+  residency: "must live / be based in X" stays with location and reach (out of scope).
+- `citizenship`: "X citizen(ship) (is) required", "must be a(n) X citizen", "X citizens
+  only". `clearance`: "(active | current) ... (security) clearance" or "TS/SCI" in a clause
+  that says required / must / non-negotiable. "Ability to obtain a clearance", "preferred",
+  "a plus" do not count.
+- One requirement per clause. A clause listing alternatives ("U.S. citizenship or
+  Canadian work authorization") becomes one `authorization` requirement with all countries
+  (any one satisfies it); a citizenship-or-authorization mix is never `citizenship`.
+- Never a requirement: questions (clause ends with "?": screening questions), negations
+  ("clearance not required", "no clearance needed"), and clauses with equal-opportunity
+  wording ("regardless of", "without regard to", "on the basis of", "race, color",
+  "marital status", "veteran status"), judged per clause, so a real requirement on the
+  same line as EEO text still counts.
+- Country names: a small explicit alias table for the captured phrase only (US / U.S. /
+  USA / United States / the States, UK / United Kingdom / Great Britain, Canada, Australia,
+  and the `geo.COUNTRIES` names). `geo.mentioned` is not used (it maps "Washington" to US
+  and misses "U.S."). A phrase that does not resolve, or resolves only in part, yields no
+  requirement and keeps today's `ruled_out` sponsorship behaviour.
+
+**Scoring** (`_work_authorization`, only where it runs today: v2 profiles with
+`remote_regions` or `relocation`; v1 unchanged):
+1. Any `citizenship` or `clearance` requirement → `fail` ("requires U.S. citizenship:
+   '…'"). Your decision: a visa gives neither. The profile has no citizenship field, so a
+   citizen would be wrongly excluded; acceptable while every profile is a non-citizen.
+2. An `authorization` requirement → `fail` only if `relocation.needs_visa_sponsorship` is
+   `true`, none of its countries is in your `locations`, and the posting offers no
+   sponsorship (`ex.sponsorship` not `offered`): "requires the right to work in the US:
+   '…'". Any other case is `unknown`, never `pass`: `locations` is where you work from
+   today, not a list of permits.
+3. No requirement: today's rules.
+- The sub-dimension still feeds the `location` average, as today: a `fail` there lowers the
+  location score, which matters only for profiles that do not name `work_authorization` as
+  a hard constraint (yours does, so the job is excluded).
+
+**Rollout, in this order.**
+1. Matcher release 0.6.0 (from 0.5.1). The /v1 response fields do not change (the evidence
+   travels in the existing hard-constraint and explanation fields), but `openapi.yaml` is
+   regenerated (its `info.version`), and the backend re-pins (`scripts/pin-matcher.sh`).
+2. Deploy the 0.6.0 image (`docker compose up -d --build matcher`), check `/v1/version`.
+3. Train a new version from the current champion with that release (`matcher train
+   --parent <champion>`, 7 today): only a new champion makes the backend re-score.
+4. Eval, then promote; check that the pending count drains to 0.
+- The rule lives in code, not in the bundle: from step 2 on, even the old champion applies
+  it to newly scored jobs. Rollback = the 0.5.1 image and promoting the previous version.
+
+**Checks.**
+- Unit tests per pattern and per exclusion (question, negation, "by the start date", EEO
+  clause, alternatives, an unresolved country), with recorded real postings in
+  `tests/fixtures/`: #5207 (citizenship), #4666 (clearance), #5685 and #4280 (US
+  authorization), #4127 and #4323 (EEO only, must not match), plus jobs that must stay
+  eligible (sponsorship offered, a country in `locations`).
+- Eval with a v2 eval profile that names `work_authorization` (`eval/profile.yaml` is v1;
+  the v1 run stays as the compatibility check and must equal the baseline). Bar: no new
+  false fails among jobs graded 2-3, NDCG@10 not lower than v7 on the same dataset and
+  profile (stricter than the default 0.02 tolerance).
+- A dry run over all open jobs lists every newly excluded job with its triggering clause;
+  you review the list before promotion. The acceptance criterion is that list, not the
+  estimate of ~30.
+
+**Implementation notes (2026-12-15, from the Codex review of the branch).**
+- A citizenship counts only as the object of the requirement ("must be a U.S. citizen",
+  "U.S. citizenship is required", "U.S. citizens only", "U.S. citizenship and … are
+  required"), not "must be comfortable working with U.S. citizens". Hedges and negations
+  are judged per clause ("…, but an active clearance is preferred" keeps the citizenship).
+- "Obtain" anywhere in a clause means no active clearance is required; negations ("do not
+  need to be authorized", "is not mandatory") never yield a requirement.
+- Country lists: "or" / "and/or" / commas are alternatives (one requirement); "and" means
+  each country is required (one requirement per country); a list that goes on to a name
+  that does not resolve ("the US, Kenya, or Thailand") or mixes "and" and "or" yields none.
+  "U.S. citizenship or work authorization in Canada" is one requirement, US or CA.
+- Sentences are not split after "U.S." when the sentence goes on ("U.S. citizenship", "the
+  U.S. government"), but are before a new capitalized sentence ("…in the U.S. We are…").
+- Sponsorship offered (rule 2) is its own check, `sponsorship_offered`: a visa offer
+  anywhere and no explicit refusal ("we cannot sponsor"). A right-to-work line does not
+  cancel an offer, and relocation help alone is not a visa offer.
+- Profile `locations` are also read with the posting's country aliases ("U.S." = US).
+- Dry run (2026-12-15, 4,185 open jobs, your profile): 61 jobs state a requirement, all 61
+  fail for you, 39 of them not excluded today (5 strong, 19 good, 15 weak). Known miss: "it is
+  required that this candidate be a U.S. citizen who … holds active security clearance"
+  (#5060) is not parsed and passes, as on main. Eval: v1 equals
+  main on every quality metric; v2 NDCG@10 0.6725, P@10 0.60, 0 false fails, equal to main.
+  The v1 latency p95 (3,050 ms) exceeds the November baseline (1,718 ms) on main as well.
+
+## Technologies and alternatives
+- Involved: regexes as in 0006; no new dependency.
+- Alternatives:
+  - `unknown` for citizenship and clearance until the profile can record them: you asked
+    that these jobs be hidden.
+  - A `citizenships` / `work_permits` profile field (profile schema v3): the right fix for
+    rules 1 and 2 if another profile ever needs it.
+  - Narrowing `reach` to the required country: mixes "can you work from there" with "may
+    you work there".
+  - The cross-encoder or an LLM reading requirements: not deterministic, not explainable as
+    a gate (0006).

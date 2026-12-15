@@ -12,9 +12,12 @@ from pydantic import BaseModel
 from matcher.extract.eligibility import (
     LanguageRequirement,
     SponsorshipStatement,
+    WorkAuthRequirement,
     languages_required,
     posting_language,
     sponsorship,
+    sponsorship_offered,
+    work_authorization,
 )
 from matcher.taxonomy import MAX_PHRASE, Taxonomy
 from matcher.tokens import lower, tokens
@@ -51,6 +54,8 @@ class Extraction(BaseModel):
     languages: list[LanguageRequirement] = []
     posting_language: str | None = None
     sponsorship: SponsorshipStatement | None = None
+    work_authorization: list[WorkAuthRequirement] = []  # ADR 0008
+    sponsorship_offered: bool = False  # an offer anywhere, even next to a refusal (ADR 0008)
 
 
 # --- Sections ---------------------------------------------------------------------------
@@ -442,6 +447,8 @@ def extract(title: str, text: str, tax: Taxonomy) -> Extraction:
         languages=languages_required(_sectioned(lines)),
         posting_language=posting_language(text),
         sponsorship=sponsorship(lines),  # all lines: "relocation package" sits under benefits
+        work_authorization=work_authorization(lines),
+        sponsorship_offered=sponsorship_offered(lines),
     )
 
 

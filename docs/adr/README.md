@@ -13,3 +13,4 @@ System-level and backend decisions live in `jobradar/docs/adr/`.
 | [0005](0005-skill-evidence.adr) | Skills: few known skills are weak evidence, none is a mismatch | Accepted |
 | [0006](0006-eligibility-languages-relocation.adr) | Eligibility: languages, relocation, remote regions and visa sponsorship | Accepted |
 | [0007](0007-cross-encoder-role-fit.adr) | Role fit: a pretrained cross-encoder reranker as the main relevance signal | Accepted |
+| [0008](0008-work-authorization-requirements.adr) | Work authorization: country, citizenship and clearance requirements, remote jobs included | Accepted |

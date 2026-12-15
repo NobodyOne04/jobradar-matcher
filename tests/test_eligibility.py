@@ -1,5 +1,6 @@
 """Eligibility (matcher ADR 0006): languages, relocation, remote regions, visa sponsorship."""
 
+import json
 import time
 from pathlib import Path
 from typing import Any
@@ -7,7 +8,13 @@ from typing import Any
 import pytest
 import yaml
 
-from matcher.extract.eligibility import languages_required, posting_language, sponsorship
+from matcher.extract.eligibility import (
+    languages_required,
+    posting_language,
+    sponsorship,
+    sponsorship_offered,
+    work_authorization,
+)
 from matcher.schemas import Job, Profile
 from matcher.score import MatchResult, score
 from matcher.score.config import load as load_config
@@ -270,4 +277,322 @@ def test_hostile_lines_stay_fast(line: str) -> None:
     start = time.perf_counter()
     languages_required([(line, False)])
     sponsorship([line])
+    work_authorization([line])
     assert time.perf_counter() - start < 1.0
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "must " + "a" * 50_000 + " citizen",
+        "must be " + "u.s. " * 5_000,
+        "active " * 10_000 + "clearance",
+    ],
+)
+def test_hostile_work_authorization_lines_stay_fast(line: str) -> None:
+    start = time.perf_counter()
+    work_authorization([line])
+    assert time.perf_counter() - start < 1.0
+
+
+# --- Work authorization, citizenship, clearance (ADR 0008) --------------------------------------
+
+FIXTURES = ROOT / "tests/fixtures/work_auth"
+
+
+def reqs(lines: list[str]) -> set[tuple[str, tuple[str, ...]]]:
+    return {(r.kind, tuple(r.countries)) for r in work_authorization(lines)}
+
+
+def posting(job_id: int) -> dict[str, Any]:
+    data: dict[str, Any] = json.loads((FIXTURES / f"{job_id}.json").read_text())
+    return data
+
+
+@pytest.mark.parametrize(
+    ("job_id", "want"),
+    [
+        (5207, {("citizenship", ("US",))}),
+        (4666, {("citizenship", ("US",)), ("clearance", ("US",))}),
+        (5685, {("authorization", ("US",))}),  # "certain roles may also require" is a hedge
+        (4280, {("authorization", ("US",))}),
+        (3611, {("authorization", ("GB",))}),
+        (4127, set()),  # equal-opportunity text lists "citizenship"
+        (4323, set()),
+    ],
+)
+def test_recorded_postings(job_id: int, want: set[tuple[str, tuple[str, ...]]]) -> None:
+    assert reqs(posting(job_id)["description_text"].splitlines()) == want
+
+
+@pytest.mark.parametrize(
+    ("line", "want"),
+    [
+        (
+            "Must be authorized to work in the United States or Canada.",
+            {("authorization", ("CA", "US"))},
+        ),
+        (
+            "You must have the right to work in the UK, and be based in London.",
+            {("authorization", ("GB",))},
+        ),
+        ("Work authorization in Germany is required.", {("authorization", ("DE",))}),
+        ("US citizens only.", {("citizenship", ("US",))}),
+        ("Must be a citizen of the United States.", {("citizenship", ("US",))}),
+        (
+            "Candidates must be authorized to work in the U.S. We offer great perks.",
+            {("authorization", ("US",))},
+        ),
+        ("Are you authorized to work in the US?", set()),  # a screening question
+        ("Security clearance not required.", set()),
+        ("Ability to obtain a security clearance is required.", set()),
+        ("An active clearance is preferred.", set()),
+        ("You must be authorized to work in the US by your start date.", set()),
+        ("Must be eligible to work in the US or any EU country.", set()),  # unresolved alternative
+        ("Must be a U.S. citizen or permanent resident.", set()),
+        ("Typically, applicants must have UK citizenship.", set()),  # a hedge (#4777)
+        # Codex review of the first draft:
+        ("You must be comfortable working with U.S. citizens.", set()),
+        (
+            "You must have U.S. citizenship, but an active clearance is preferred.",
+            {("citizenship", ("US",))},
+        ),
+        ("Candidates must be able to obtain a TS/SCI clearance.", set()),
+        ("Candidates do not need to be authorized to work in the US.", set()),
+        ("An active security clearance is not mandatory.", set()),
+        (
+            "U.S. citizenship or work authorization in Canada is required.",
+            {("authorization", ("CA", "US"))},
+        ),
+        ("Must be authorized to work in the US, Kenya, or Thailand.", set()),
+        (
+            "Must be authorized to work in the US and Canada.",
+            {("authorization", ("CA",)), ("authorization", ("US",))},
+        ),
+        (
+            "Must be authorized to work in the US and/or Thailand.",
+            {("authorization", ("TH", "US"))},
+        ),
+        (
+            "Must be authorized to work in the U.S. We are an equal opportunity employer.",
+            {("authorization", ("US",))},
+        ),
+        ("Must be a citizen of the U.S.", {("citizenship", ("US",))}),
+        ("U.S. Citizenship is required.", {("citizenship", ("US",))}),
+        # Codex re-review:
+        ("No U.S. citizenship required.", set()),
+        ("No active security clearance is required.", set()),
+        (
+            "Experience working with engineers who hold an active security clearance is required.",
+            set(),
+        ),
+        ("Must be authorized to work in the US, the UAE, or Thailand.", set()),
+        ("Must be authorized to work in the U.S. OR Thailand.", {("authorization", ("TH", "US"))}),
+        (
+            "You must be authorized to work in the US and must be authorized to work in Canada.",
+            {("authorization", ("CA",)), ("authorization", ("US",))},
+        ),
+        (
+            "We are an equal opportunity employer, but U.S. citizenship is required.",
+            {("citizenship", ("US",))},
+        ),
+        (
+            "U.S. citizenship and ability to obtain a security clearance are required.",
+            {("citizenship", ("US",))},
+        ),
+        ("TS/SCI required.", {("clearance", ())}),
+        # Codex fourth review:
+        ("Must have experience working with staff who hold an active security clearance.", set()),
+        (
+            "You must be authorized to work in the US or be a citizen of Canada.",
+            {("authorization", ("CA", "US"))},
+        ),
+        (
+            "Must be authorized to work in the United States, without sponsorship.",
+            {("authorization", ("US",))},
+        ),
+        ("Must be authorized to work in the US and Kenya.", set()),
+        # Codex fifth review:
+        ("Must be authorized to work in the US or must be authorized to work in Kenya.", set()),
+        ("Must have the ability to qualify for a security clearance.", set()),
+        ("Must have medical clearance to travel.", set()),
+        # Codex sixth review:
+        ("Must be authorized to work in the US or be a citizen of Kenya.", set()),
+        # Codex seventh review:
+        ("An active security clearance isn't required.", set()),
+        # Codex eighth review:
+        (
+            "Applicants must have a clean criminal record and pass a security clearance check.",
+            set(),
+        ),
+        ('"Do you understand that U.S. citizenship is required?" Please select one option.', set()),
+        ("Must be authorized to work in the US/Thailand.", set()),
+        ("Must be authorized to work in the US by your first day.", set()),
+        # Codex ninth review:
+        ("Work authorization in the US is not currently required.", set()),
+        # Codex tenth review:
+        ("Experience advising applicants on U.S. citizenship is required.", set()),
+        ("Must maintain compliance with customer security clearance policies.", set()),
+        ("Work authorization in the United States is not strictly required.", set()),
+        ("Must be authorized to work in the United States no later than your start date.", set()),
+        (
+            "Must be authorized to work in the US unless you are authorized to work in Canada.",
+            set(),
+        ),
+        ("Must be authorized to work in the US / Canada.", set()),
+        ("Must be authorized to work in the US (or Canada).", set()),
+        ("Work authorization in the US is required only if you choose to work from the US.", set()),
+        ("Must be authorized to work in the US upon hire.", set()),
+        ("Must be authorized to work in the US by your employment start date.", set()),
+        ("An active clearance is required.", {("clearance", ())}),
+        ("An active U.S. security clearance is required.", {("clearance", ())}),
+        ("U.S. citizen required.", {("citizenship", ("US",))}),
+        (
+            "U.S. citizenship is required, and we are an equal opportunity employer.",
+            {("citizenship", ("US",))},
+        ),
+        (
+            "U.S. citizenship or Canadian work authorization is required.",
+            {("authorization", ("CA", "US"))},
+        ),
+        ("Must be authorized to work in the US or hold a valid Canadian work permit.", set()),
+        ("Must have previously held an active security clearance.", set()),
+        ("Must be authorized to work in the US prior to the start date.", set()),
+        ("If you are based in the US, you must be authorized to work in the US.", set()),
+        ("Must have experience processing security clearance applications.", set()),
+        ("Must be authorized to work in the US by the time you start.", set()),
+        ('Application question: "Do you understand that U.S. citizenship is required?"', set()),
+        ("Must be authorized to work in the u.s. by the start date.", set()),
+        (
+            "Must be authorized to work in the U.S. Will you need visa sponsorship later?",
+            {("authorization", ("US",))},
+        ),
+        # Codex third review:
+        ("Must be authorized to work in the US, kenya, or Thailand.", set()),
+        (
+            "Must be authorized to work in the US or must be authorized to work in Canada.",
+            {("authorization", ("CA", "US"))},
+        ),
+        ("U.S. citizens only need to provide a passport; others a work permit.", set()),
+        ("Do applicants need to be authorized to work in the U.S. PRIOR to applying?", set()),
+        ("Applicants must be authorized to work in the U.S. as of the start date.", set()),
+        (
+            "Must be authorized to work in either the US or Canada.",
+            {("authorization", ("CA", "US"))},
+        ),
+        ("Active TS/SCI with CI Poly clearance is required for this role.", {("clearance", ())}),
+        (
+            "Active Clearance: Must hold an active Top Secret security clearance upon hire.",
+            {("clearance", ())},
+        ),
+        (
+            "U.S. citizenship and eligibility for a U.S. government secret clearance are required.",
+            {("citizenship", ("US",))},  # Databricks public sector (#590)
+        ),
+        ("You must be a current holder of Security clearance.", {("clearance", ())}),
+        ("Must be authorized to work in Washington.", set()),  # a state, not a country
+        ("Must be authorized to work.", set()),  # no country: sponsorship rules apply
+        (
+            "We hire regardless of citizenship. You must be authorized to work in Canada.",
+            {("authorization", ("CA",))},  # a real requirement next to EEO text
+        ),
+    ],
+)
+def test_work_authorization_phrases(line: str, want: set[tuple[str, tuple[str, ...]]]) -> None:
+    assert reqs([line]) == want
+
+
+def remote(job_id: int) -> dict[str, Any]:
+    p = posting(job_id)
+    return {"title": p["title"], "remote_policy": "remote", "location_text": p["location_text"],
+            "description_text": p["description_text"]}  # fmt: skip
+
+
+@pytest.mark.parametrize("job_id", [5207, 4666, 5685, 4280])
+def test_remote_jobs_with_a_us_requirement_are_excluded(job_id: int) -> None:
+    r = run(profile(), **remote(job_id))
+    assert gates(r)["work_authorization"] == "fail" and r.band == "excluded"
+
+
+def test_eeo_text_alone_keeps_a_remote_job() -> None:
+    r = run(profile(), **remote(4323))
+    assert gates(r)["work_authorization"] == "pass"
+
+
+def test_citizenship_fails_even_without_a_visa_need() -> None:
+    p = profile(
+        relocation={"willing": True, "regions": ["worldwide"], "needs_visa_sponsorship": False}
+    )
+    r = run(p, remote_policy="remote", description_text="U.S. citizenship is required.")
+    assert gates(r)["work_authorization"] == "fail"
+    reason = next(g.reason for g in r.gates if g.constraint == "work_authorization")
+    assert "requires United States citizenship" in reason
+
+
+def test_sponsorship_offered() -> None:
+    assert sponsorship_offered(["Must be authorized to work in the US.", "We sponsor visas."])
+    assert not sponsorship_offered(["We cannot sponsor work visas."])
+    assert not sponsorship_offered(["We offer a relocation package.", "No visa sponsorship."])
+    assert not sponsorship_offered(["We offer a relocation package."])  # help, not a visa
+    assert sponsorship_offered(["Visa sponsorship will be provided."])
+    assert not sponsorship_offered(["Do you need us to sponsor your visa?"])  # a question
+    assert not sponsorship_offered(["If you need us to sponsor a visa, please do not apply."])
+    assert sponsorship_offered(["We will sponsor your work visa."])
+    assert sponsorship_offered(["Visa sponsorship is available. Can you work without sponsorship?"])
+    assert sponsorship_offered(
+        ["Visa sponsorship is available.", "Candidates who can work without sponsorship may apply."]
+    )
+    assert not sponsorship_offered(["If you can provide a work permit, attach it."])
+    assert not sponsorship_offered(["We do not currently have visa sponsorship available."])
+    assert not sponsorship_offered(["Is visa sponsorship available in the U.S. for this role?"])
+    assert sponsorship_offered(["We sponsor H-1B visas."])
+    assert sponsorship_offered(["We sponsor visas, but we do not cover moving expenses."])
+    assert not sponsorship_offered(["We provide visa guidance."])
+    assert sponsorship_offered(["Acme sponsors H-1B visas for this role."])
+    assert sponsorship_offered(["We sponsor visas at no cost to the candidate."])
+    assert not sponsorship_offered(["We provide visa application assistance."])
+    assert not sponsorship_offered(["Ask your recruiter whether visa sponsorship is available."])
+    assert sponsorship_offered(
+        ["Visa sponsorship is provided at no cost to candidates who need a visa."]
+    )
+    assert not sponsorship_offered(
+        [
+            "Our internship program offers visa sponsorship.",
+            "This role is not eligible for visa sponsorship.",
+        ]
+    )
+    assert not sponsorship_offered(
+        [
+            "Our graduate program offers visa sponsorship.",
+            "This position does not offer employment visa sponsorship.",
+        ]
+    )
+    assert not sponsorship_offered(["We don't currently have visa sponsorship available."])
+
+
+def test_a_location_spelled_us_with_dots_meets_a_us_requirement() -> None:
+    r = run(profile(locations=["U.S."]), remote_policy="remote",
+            description_text="Must be authorized to work in the US.")  # fmt: skip
+    assert gates(r)["work_authorization"] == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("changes", "text"),
+    [
+        ({}, "Must be authorized to work in the US. Visa sponsorship is available."),
+        ({"locations": ["United States"]}, "Must be authorized to work in the US."),
+        (
+            {
+                "relocation": {
+                    "willing": True,
+                    "regions": ["worldwide"],
+                    "needs_visa_sponsorship": False,
+                }
+            },
+            "Must be authorized to work in the US.",
+        ),
+    ],
+)
+def test_country_requirement_you_may_meet_stays_unknown(changes: dict[str, Any], text: str) -> None:
+    r = run(profile(**changes), remote_policy="remote", description_text=text)
+    assert gates(r)["work_authorization"] == "unknown" and r.band != "excluded"
